@@ -1,0 +1,6 @@
+downloads/**
+hosts
+.vagrant
+certs
+kube
+config/node-*

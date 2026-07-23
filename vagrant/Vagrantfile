@@ -1,0 +1,206 @@
+CERT_DIR="../config/certs"
+KUBE_CONF_DIR="../config/kube"
+CONFIG_DIR="../config"
+DOWNLOADS_DIR="../downloads"
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "debian/bookworm64"
+  config.ssh.insert_key = true
+  # Kubernetes control-plane node
+  config.vm.define "server" do |w|
+    w.vm.hostname = "server"
+    w.vm.network "private_network", ip: "10.200.0.10", libvirt__netmask: "255.255.255.0"
+
+    w.vm.provider :libvirt do |v|
+      v.memory = 1024
+      v.cpus = 1
+    end
+
+    w.vm.provision "file", source: "#{CERT_DIR}/ca.crt", destination: "/tmp/ca.crt"
+    w.vm.provision "file", source: "#{CERT_DIR}/ca.key", destination: "/tmp/ca.key"
+    w.vm.provision "file", source: "#{CERT_DIR}/kube-api-server.crt", destination: "/tmp/kube-api-server.crt"
+    w.vm.provision "file", source: "#{CERT_DIR}/kube-api-server.key", destination: "/tmp/kube-api-server.key"
+    w.vm.provision "file", source: "#{CERT_DIR}/service-accounts.crt", destination: "/tmp/service-accounts.crt"
+    w.vm.provision "file", source: "#{CERT_DIR}/service-accounts.key", destination: "/tmp/service-accounts.key"
+    w.vm.provision "file", source: "#{KUBE_CONF_DIR}/admin.kubeconfig", destination: "/tmp/admin.kubeconfig"
+    w.vm.provision "file", source: "#{KUBE_CONF_DIR}/kube-controller-manager.kubeconfig", destination: "/tmp/kube-controller-manager.kubeconfig"
+    w.vm.provision "file", source: "#{KUBE_CONF_DIR}/kube-scheduler.kubeconfig", destination: "/tmp/kube-scheduler.kubeconfig"
+    w.vm.provision "file", source: "#{CONFIG_DIR}/encryption-config.yaml", destination: "/tmp/encryption-config.yaml"
+    w.vm.provision "file", source: "#{DOWNLOADS_DIR}/controller/etcd", destination: "/tmp/etcd"
+    w.vm.provision "file", source: "#{DOWNLOADS_DIR}/client/etcdctl", destination: "/tmp/etcdctl"
+    w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/etcd.service", destination: "/tmp/etcd.service"
+
+    w.vm.provision "file", source: "#{DOWNLOADS_DIR}/controller/kube-apiserver", destination: "/tmp/kube-apiserver"
+    w.vm.provision "file", source: "#{DOWNLOADS_DIR}/controller/kube-controller-manager", destination: "/tmp/kube-controller-manager"
+    w.vm.provision "file", source: "#{DOWNLOADS_DIR}/controller/kube-scheduler", destination: "/tmp/kube-scheduler"
+    w.vm.provision "file", source: "#{DOWNLOADS_DIR}/client/kubectl", destination: "/tmp/kubectl"
+
+    w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/kube-apiserver.service", destination: "/tmp/kube-apiserver.service"
+    w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/kube-controller-manager.service", destination: "/tmp/kube-controller-manager.service"
+    w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/kube-scheduler.service", destination: "/tmp/kube-scheduler.service"
+
+    w.vm.provision "file", source: "#{CONFIG_DIR}/kube-scheduler.yaml", destination: "/tmp/kube-scheduler.yaml"
+    w.vm.provision "file", source: "#{CONFIG_DIR}/kube-apiserver-to-kubelet.yaml", destination: "/tmp/kube-apiserver-to-kubelet.yaml"
+    w.vm.provision "file", source: "#{CONFIG_DIR}/hosts", destination: "/tmp/hosts"
+
+    w.vm.provision "shell", privileged: true, inline: <<-SHELL
+      mkdir -p /etc/etcd /var/lib/etcd
+      mv /tmp/etcd /usr/local/bin
+      mv /tmp/etcdctl /usr/local/bin
+      chmod 700 /var/lib/etcd
+      cp /tmp/ca.crt /tmp/kube-api-server.key /tmp/kube-api-server.crt /etc/etcd/
+      mv /tmp/etcd.service /etc/systemd/system/
+      systemctl daemon-reload
+      systemctl enable etcd
+      systemctl start etcd
+
+      if [[ $? -eq 0 ]]; then
+        echo "Etcd started successfully..."
+      else
+        echo "Failed to start Etcd"
+        exit 1
+      fi
+
+      mkdir -p /etc/kubernetes/config
+      mv /tmp/kube-apiserver /tmp/kube-controller-manager /tmp/kube-scheduler /tmp/kubectl /usr/local/bin/
+
+      mkdir -p /var/lib/kubernetes/
+      mv /tmp/ca.crt /tmp/ca.key /tmp/kube-api-server.key /tmp/kube-api-server.crt \
+        /tmp/service-accounts.key /tmp/service-accounts.crt /tmp/encryption-config.yaml /var/lib/kubernetes/
+
+      mv /tmp/kube-apiserver.service /etc/systemd/system/kube-apiserver.service
+      mv /tmp/kube-controller-manager.kubeconfig /var/lib/kubernetes/
+      mv /tmp/kube-controller-manager.service /etc/systemd/system/
+      mv /tmp/kube-scheduler.kubeconfig /var/lib/kubernetes/
+      mv /tmp/kube-scheduler.yaml /etc/kubernetes/config/
+      mv /tmp/kube-scheduler.service /etc/systemd/system/
+
+      systemctl daemon-reload
+      systemctl enable kube-apiserver kube-controller-manager kube-scheduler
+      systemctl start kube-apiserver kube-controller-manager kube-scheduler
+      SHELL
+
+    w.vm.provision "shell", privileged: true, inline: <<-SHELL
+      sudo sed -i 's/^127.0.1.1.*/127.0.1.1\tserver.kubernetes.local server/' /etc/hosts
+      sudo hostnamectl set-hostname server
+      sudo systemctl restart systemd-hostnamed
+      cat /tmp/hosts | sudo tee -a /etc/hosts
+      kubectl apply -f /tmp/kube-apiserver-to-kubelet.yaml \
+        --kubeconfig /tmp/admin.kubeconfig
+    SHELL
+  end
+
+  # kubernetes worker nodes
+  (0..1).each do |i|
+    config.vm.define "node-#{i}" do |w|
+      w.vm.hostname = "node-#{i}"
+      w.vm.network "private_network", ip: "10.200.0.#{11+i}", libvirt__netmask: "255.255.255.0"
+
+      w.vm.provider :libvirt do |v|
+        v.memory = 1024
+        v.cpus = 1
+      end
+
+      w.vm.provision "file", source: "#{CERT_DIR}/ca.crt", destination: "/tmp/ca.crt"
+      w.vm.provision "file", source: "#{CERT_DIR}/node-#{i}.crt", destination: "/tmp/kubelet.crt"
+      w.vm.provision "file", source: "#{CERT_DIR}/node-#{i}.key", destination: "/tmp/kubelet.key"
+      w.vm.provision "file", source: "#{KUBE_CONF_DIR}/node-#{i}.kubeconfig", destination: "/tmp/kubelet.kubeconfig"
+      w.vm.provision "file", source: "#{KUBE_CONF_DIR}/kube-proxy.kubeconfig", destination: "/tmp/kube-proxy.kubeconfig"
+
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/containerd", destination: "/tmp/containerd"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/containerd-shim-runc-v2", destination: "/tmp/containerd-shim-runc-v2"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/containerd-stress", destination: "/tmp/containerd-stress"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/crictl", destination: "/tmp/crictl"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/ctr", destination: "/tmp/ctr"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/kube-proxy", destination: "/tmp/kube-proxy"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/kubelet", destination: "/tmp/kubelet"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/worker/runc", destination: "/tmp/runc"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/client/kubectl", destination: "/tmp/kubectl"
+
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/bandwidth", destination: "/tmp/cni-plugins/bandwidth"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/bridge", destination: "/tmp/cni-plugins/bridge"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/dhcp", destination: "/tmp/cni-plugins/dhcp"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/dummy", destination: "/tmp/cni-plugins/dummy"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/firewall", destination: "/tmp/cni-plugins/firewall"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/host-device", destination: "/tmp/cni-plugins/host-device"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/host-local", destination: "/tmp/cni-plugins/host-local"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/ipvlan", destination: "/tmp/cni-plugins/ipvlan"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/loopback", destination: "/tmp/cni-plugins/loopback"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/macvlan", destination: "/tmp/cni-plugins/macvlan"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/portmap", destination: "/tmp/cni-plugins/portmap"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/ptp", destination: "/tmp/cni-plugins/ptp"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/sbr", destination: "/tmp/cni-plugins/sbr"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/static", destination: "/tmp/cni-plugins/static"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/tap", destination: "/tmp/cni-plugins/tap"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/tuning", destination: "/tmp/cni-plugins/tuning"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/vlan", destination: "/tmp/cni-plugins/vlan"
+      w.vm.provision "file", source: "#{DOWNLOADS_DIR}/cni-plugins/vrf", destination: "/tmp/cni-plugins/vrf"
+      
+      w.vm.provision "file", source: "#{CONFIG_DIR}/99-loopback.conf", destination: "/tmp/99-loopback.conf"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/containerd-config.toml", destination: "/tmp/containerd-config.toml"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/kube-proxy-config.yaml", destination: "/tmp/kube-proxy-config.yaml"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/containerd.service", destination: "/tmp/containerd.service"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/kubelet.service", destination: "/tmp/kubelet.service"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/systemd/kube-proxy.service", destination: "/tmp/kube-proxy.service"
+
+      w.vm.provision "file", source: "#{CONFIG_DIR}/node-#{i}/10-bridge.conf", destination: "/tmp/10-bridge.conf"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/node-#{i}/kubelet-config.yaml", destination: "/tmp/kubelet-config.yaml"
+      w.vm.provision "file", source: "#{CONFIG_DIR}/hosts", destination: "/tmp/hosts"
+
+      w.vm.provision "shell", privileged: true, inline: <<-SHELL
+        apt-get update
+        apt-get -y install socat conntrack ipset kmod
+        mkdir -p /var/lib/kubelet/
+        mv /tmp/ca.crt /var/lib/kubelet
+        mv /tmp/kubelet.crt /var/lib/kubelet
+        mv /tmp/kubelet.key /var/lib/kubelet
+        
+        mkdir -p /var/lib/{kube-proxy,kubelet}
+        mv /tmp/kubelet.kubeconfig /var/lib/kubelet/kubeconfig
+        mv /tmp/kube-proxy.kubeconfig /var/lib/kube-proxy/kubeconfig
+
+        mkdir -p \
+          /etc/cni/net.d \
+          /opt/cni/bin \
+          /var/lib/kubelet \
+          /var/lib/kube-proxy \
+          /var/lib/kubernetes \
+          /var/run/kubernetes
+
+        mv /tmp/crictl /tmp/kube-proxy /tmp/kubelet /tmp/runc \
+          /usr/local/bin/
+        mv /tmp/containerd /tmp/containerd-shim-runc-v2 /tmp/containerd-stress /bin/
+        mv /tmp/cni-plugins/* /opt/cni/bin/
+        
+        mkdir -p /etc/containerd/
+        mv /tmp/containerd-config.toml /etc/containerd/config.toml
+        mv /tmp/containerd.service /etc/systemd/system/
+        mv /tmp/kubelet-config.yaml /var/lib/kubelet/
+        mv /tmp/kubelet.service /etc/systemd/system/
+        mv /tmp/kube-proxy-config.yaml /var/lib/kube-proxy/
+        mv /tmp/kube-proxy.service /etc/systemd/system/
+      SHELL
+
+      w.vm.provision "shell", privileged: true, inline: <<-SHELL
+        sudo sed -i 's/^127.0.1.1.*/127.0.1.1\tnode-#{i}.kubernetes.local node-#{i}/' /etc/hosts
+        sudo hostnamectl set-hostname node-#{i}
+        sudo systemctl restart systemd-hostnamed
+        cat /tmp/hosts | sudo tee -a /etc/hosts
+        
+        mv /tmp/10-bridge.conf /tmp/99-loopback.conf /etc/cni/net.d/
+
+        modprobe br-netfilter
+        echo "br-netfilter" >> /etc/modules-load.d/modules.conf
+        echo "net.bridge.bridge-nf-call-iptables = 1" \
+          >> /etc/sysctl.d/kubernetes.conf
+        echo "net.bridge.bridge-nf-call-ip6tables = 1" \
+          >> /etc/sysctl.d/kubernetes.conf
+        sysctl -p /etc/sysctl.d/kubernetes.conf
+        
+        systemctl daemon-reload
+        systemctl enable containerd kubelet kube-proxy
+        systemctl start containerd kubelet kube-proxy
+      SHELL
+    end
+  end
+end
