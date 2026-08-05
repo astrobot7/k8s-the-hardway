@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+
+set -eo pipefail
+
+CILIUM_VERSION="1.19.6"
+
+function install_cilium_cli() {
+  CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
+  CLI_ARCH=amd64
+  
+  if [ "$(uname -m)" = "aarch64" ]; then CLI_ARCH=arm64; fi
+  
+  curl -L --fail --remote-name-all https://github.com/cilium/cilium-cli/releases/download/${CILIUM_CLI_VERSION}/cilium-linux-${CLI_ARCH}.tar.gz{,.sha256sum}
+  sha256sum --check cilium-linux-${CLI_ARCH}.tar.gz.sha256sum
+  tar xzvfC cilium-linux-${CLI_ARCH}.tar.gz "${HOME}/.local/bin"
+  rm cilium-linux-${CLI_ARCH}.tar.gz{,.sha256sum}
+}
+
+function deploy_cilium() {
+	cilium install --version "${CILIUM_VERSION}"
+}
+
+if ! command -v cilium; then
+	install_cilium_cli
+fi
+
+if ! cilium status; then
+	deploy_cilium
+	cilium status --wait
+fi

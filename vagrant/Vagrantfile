@@ -13,7 +13,7 @@ Vagrant.configure("2") do |config|
 
     w.vm.provider :libvirt do |v|
       v.memory = 1024
-      v.cpus = 1
+      v.cpus = 2
     end
 
     w.vm.provision "file", source: "#{CERT_DIR}/ca.crt", destination: "/tmp/ca.crt"
@@ -98,7 +98,7 @@ Vagrant.configure("2") do |config|
 
       w.vm.provider :libvirt do |v|
         v.memory = 1024
-        v.cpus = 1
+        v.cpus = 2
       end
 
       w.vm.provision "file", source: "#{CERT_DIR}/ca.crt", destination: "/tmp/ca.crt"
