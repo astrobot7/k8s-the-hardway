@@ -248,4 +248,10 @@ function setup_networking() {
 	vagrant ssh node-1 -c "sudo ip route add ${NODE_0_SUBNET} via ${NODE_0_IP}"
 }
 
+function install_coredns() {
+	helm repo add coredns https://coredns.github.io/helm
+	helm --namespace=kube-system install coredns coredns/coredns --set service.clusterIP=10.32.0.10
+}
+
 setup_networking
+install_coredns
